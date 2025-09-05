@@ -10,13 +10,6 @@ import {
   REDIS_USERNAME,
 } from "../src/env.js";
 
-// DEBUG: Check what we're actually getting
-console.log("REDIS ENVIRONMENT DEBUG:");
-console.log("REDIS_HOST:", REDIS_HOST);
-console.log("REDIS_HOST type:", typeof REDIS_HOST);
-console.log("REDIS_PORT:", REDIS_PORT);
-console.log("REDIS_USERNAME:", REDIS_USERNAME);
-console.log("REDIS_PASSWORD:", REDIS_PASSWORD ? "***SET***" : "UNDEFINED");
 
 // Stop execution if Redis vars are not set
 if (!REDIS_HOST || REDIS_HOST === "undefined") {
@@ -27,8 +20,6 @@ if (!REDIS_HOST || REDIS_HOST === "undefined") {
 
 // Global connection state tracker
 let isConnected = false;
-
-console.log(`Attempting Redis Cloud connection to ${REDIS_HOST}:${REDIS_PORT}`);
 
 /**
  * Configured Redis client instance using ioredis for Redis Cloud
@@ -79,7 +70,6 @@ export async function initializeRedis() {
   try {
     // Test the connection with a PING (ioredis connects automatically)
     const pingResult = await redisClient.ping();
-    console.log("Redis PING result:", pingResult);
     return true;
   } catch (error) {
     console.error("Redis initialization failed:", error.message);

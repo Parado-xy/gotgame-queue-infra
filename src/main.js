@@ -1,6 +1,7 @@
 import express from "express"; 
 import redisClient, {initializeRedis} from "../databases/redis.databases.js";
 import axios from "axios";
+import { checkVideoExists, getSignedVideoUrl } from "./services/s3.service.js";
 import { PORT,
     MODEL_ENDPOINT,
     WEB_HOOK_URL,
@@ -22,10 +23,22 @@ server.post("/api/process-video", async (req, res) => {
     }
 
     try {
-        // Send request to model API with webhook URL
+        // Check if video exists in S3 before processing
+        const videoCheck = await checkVideoExists(videoId);
+        if (!videoCheck.exists) {
+            return res.status(404).json({ error: "Video not found in storage" });
+        }
+        // Get signed URL for the video
+        const signedUrlResult = await getSignedVideoUrl(videoId);
+        if (!signedUrlResult.success) {
+            return res.status(500).json({ error: "Failed to generate video access URL" });
+        }
+
+        // Send request to model API with webhook URL and video URL
         await axios.post(MODEL_ENDPOINT, {
             videoId,
             userId,
+            videoUrl: signedUrlResult.url,
             webhookUrl: WEB_HOOK_URL,
             jobId: `${videoId}-${userId}-${Date.now()}`
         });
@@ -37,7 +50,6 @@ server.post("/api/process-video", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Failed to start processing:", error);
         res.status(500).json({ error: "Failed to start video processing" });
     }
 });
@@ -60,8 +72,6 @@ server.post("/webhook/model-complete", async (req, res) => {
             status,
             completedAt: new Date().toISOString()
         }));
-
-        console.log(`Processing completed for video ${videoId}, user ${userId}`);
         
         // Acknowledge webhook receipt
         res.status(200).json({ 
@@ -70,7 +80,6 @@ server.post("/webhook/model-complete", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Failed to queue results:", error);
         res.status(500).json({ error: "Failed to process webhook" });
     }
 });
