@@ -50,7 +50,6 @@ server.post("/api/process-video", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Failed to start processing:", error);
         res.status(500).json({ error: "Failed to start video processing" });
     }
 });
@@ -73,8 +72,6 @@ server.post("/webhook/model-complete", async (req, res) => {
             status,
             completedAt: new Date().toISOString()
         }));
-
-        console.log(`Processing completed for video ${videoId}, user ${userId}`);
         
         // Acknowledge webhook receipt
         res.status(200).json({ 
@@ -83,7 +80,6 @@ server.post("/webhook/model-complete", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Failed to queue results:", error);
         res.status(500).json({ error: "Failed to process webhook" });
     }
 });
