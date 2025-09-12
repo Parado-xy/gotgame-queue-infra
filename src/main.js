@@ -2,6 +2,17 @@ import express from "express";
 import redisClient, {initializeRedis} from "../databases/redis.databases.js";
 import axios from "axios";
 import { checkVideoExists, getSignedVideoUrl } from "./services/s3.service.js";
+import { 
+    createSuccessResponse, 
+    createErrorResponse, 
+    ERROR_CODES, 
+    HTTP_STATUS 
+} from "./schemas/response.schemas.js";
+import { 
+    validateRequest, 
+    PROCESS_VIDEO_SCHEMA, 
+    MODEL_WEBHOOK_SCHEMA 
+} from "./schemas/request.schemas.js";
 import { PORT,
     MODEL_ENDPOINT,
     WEB_HOOK_URL,
@@ -18,39 +29,67 @@ server.use(express.json());
 server.post("/api/process-video", async (req, res) => {
     const { videoId, userId } = req.body;
     
-    if (!videoId || !userId) {
-        return res.status(400).json({ error: "Missing videoId or userId" });
+    // Validate request
+    const validation = validateRequest(req.body, PROCESS_VIDEO_SCHEMA);
+    if (!validation.isValid) {
+        return res.status(HTTP_STATUS.BAD_REQUEST).json(
+            createErrorResponse(
+                "Request validation failed", 
+                ERROR_CODES.VALIDATION_ERROR, 
+                { validationErrors: validation.errors }
+            )
+        );
     }
 
     try {
         // Check if video exists in S3 before processing
         const videoCheck = await checkVideoExists(videoId);
-        if (!videoCheck.exists) {
-            return res.status(404).json({ error: "Video not found in storage" });
+        if (!videoCheck.success) {
+            return res.status(HTTP_STATUS.NOT_FOUND).json(
+                createErrorResponse(
+                    "Video not found in storage", 
+                    ERROR_CODES.VIDEO_NOT_FOUND
+                )
+            );
         }
         // Get signed URL for the video
         const signedUrlResult = await getSignedVideoUrl(videoId);
         if (!signedUrlResult.success) {
-            return res.status(500).json({ error: "Failed to generate video access URL" });
+            return res.status(HTTP_STATUS.INTERNAL_SERVER_ERROR).json(
+                createErrorResponse(
+                    "Failed to generate video access URL", 
+                    ERROR_CODES.S3_ERROR
+                )
+            );
         }
 
         // Send request to model API with webhook URL and video URL
+        const jobId = `${videoId}-${userId}-${Date.now()}`;
         await axios.post(MODEL_ENDPOINT, {
             videoId,
             userId,
-            videoUrl: signedUrlResult.url,
+            videoUrl: signedUrlResult.data.url,
             webhookUrl: WEB_HOOK_URL,
-            jobId: `${videoId}-${userId}-${Date.now()}`
+            jobId
         });
 
         // Respond immediately to primary server
-        res.status(202).json({ 
-            message: "Video processing started",
-            status: "processing"
-        });
+        res.status(HTTP_STATUS.ACCEPTED).json(
+            createSuccessResponse(
+                { jobId, status: "processing" },
+                "Video processing started"
+            )
+        );
 
     } catch (error) {
-        res.status(500).json({ error: "Failed to start video processing" });
+        console.error("Failed to start video processing:", error);
+        res.status(HTTP_STATUS.INTERNAL_SERVER_ERROR).json(
+            createErrorResponse(
+                "Failed to start video processing", 
+                ERROR_CODES.PROCESSING_FAILED,
+                { originalError: error.message }
+            )
+        );
     }
 });
 
@@ -58,41 +97,65 @@ server.post("/api/process-video", async (req, res) => {
 server.post("/webhook/model-complete", async (req, res) => {
     const { videoId, userId, modelOutput, jobId, status } = req.body;
     
-    if (!videoId || !userId) {
-        return res.status(400).json({ error: "Missing required fields" });
+    // Validate request
+    const validation = validateRequest(req.body, MODEL_WEBHOOK_SCHEMA);
+    if (!validation.isValid) {
+        return res.status(HTTP_STATUS.BAD_REQUEST).json(
+            createErrorResponse(
+                "Request validation failed", 
+                ERROR_CODES.VALIDATION_ERROR, 
+                { validationErrors: validation.errors }
+            )
+        );
     }
 
     try {
         // Push model results to Redis queue for primary server to consume
-        await redisClient.lpush(QUEUE_KEY, JSON.stringify({
+        const queueData = {
             videoId,
             userId,
             modelOutput,
             jobId,
             status,
             completedAt: new Date().toISOString()
-        }));
+        };
+        
+        await redisClient.lpush(QUEUE_KEY, JSON.stringify(queueData));
         
         // Acknowledge webhook receipt
-        res.status(200).json({ 
-            message: "Results received and queued",
-            timestamp: new Date().toISOString()
-        });
+        res.status(HTTP_STATUS.OK).json(
+            createSuccessResponse(
+                { queuedAt: queueData.completedAt },
+                "Results received and queued"
+            )
+        );
 
     } catch (error) {
-        res.status(500).json({ error: "Failed to process webhook" });
+        console.error("Failed to process webhook:", error);
+        res.status(HTTP_STATUS.INTERNAL_SERVER_ERROR).json(
+            createErrorResponse(
+                "Failed to process webhook", 
+                ERROR_CODES.QUEUE_ERROR,
+                { originalError: error.message }
+            )
+        );
     }
 });
 
 
 // Health check endpoint
 server.get("/health", (req, res) => {
-    // NOTE: This is basically a placeholder
-    res.json({ 
-        status: "healthy", 
-        timestamp: new Date().toISOString(),
-        redisConnected: redisClient.status === 'ready'
-    });
+    const healthData = {
+        status: "healthy",
+        services: {
+            redis: redisClient.status === 'ready'
+        },
+        uptime: process.uptime()
+    };
+    
+    res.status(HTTP_STATUS.OK).json(
+        createSuccessResponse(healthData, "Service is healthy")
+    );
 });
 
 // Set server to listen. 
